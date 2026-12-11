@@ -16,7 +16,7 @@ Teams make decisions in Confluence design docs, ADRs and meeting notes, then bui
 
 ## Built with
 
-Forge (UI Kit, resolvers, KVS storage, scheduled trigger), a Rovo agent with three actions, and the Jira and Confluence REST APIs. The app calls only Atlassian APIs and declares no external network access. `forge deploy` reports it as eligible for Runs on Atlassian.
+Forge (UI Kit, resolvers, KVS storage, scheduled trigger), a Rovo agent with three actions, and the Jira and Confluence REST APIs. The app calls only Atlassian APIs and declares no external network access. `forge eligibility` reports production version 2.5.0 as eligible for the Runs on Atlassian program.
 
 ## Install (for judges)
 
@@ -33,12 +33,12 @@ You need a site with **Jira and Confluence** (any plan) where you are a site adm
 
 1. **Find decisions** → two proposals appear, each with its exact quote, the page version and "via scanner". **Approve** both → they become *Active*.
 2. Edit the Confluence page: change "three times" to "four times" and publish. Reopen the Jira issue (or press **Re-check sources**) → the first decision is *Needs review* and says which version it was verified at.
-3. On that card choose **Edit**, paste the new sentence as the quote and save, then **Still valid** → *Active* again, verified at the new version. (Or choose **Superseded**.)
-4. Rovo chat → switch agent to **Decision Keeper** → "Extract the decisions for <ISSUE-KEY>" → confirm the proposed action → the proposals appear in the panel "via Rovo". A quote that is not word for word in the page is rejected.
-5. Rovo → "Why do we retry failed card payments only three times?" → answer cites the approved decision, its quote and page version (proposed or superseded decisions are not used).
+3. On that card choose **Still valid** → refused, because the quoted sentence is no longer in the page. Choose **Edit**, paste the new sentence ("…at most four times…") as the quote and save, then **Still valid** → *Active* again, verified at the new version. (Or choose **Superseded**.)
+4. Rovo chat → switch agent to **Decision Keeper** → "Extract the decisions for <ISSUE-KEY>", using **another issue** linked to a page the scanner has not read yet (or add a new decision sentence to the page first) → confirm the proposed action → the proposals appear in the panel "via Rovo". A quote that is not word for word in the page is rejected, and a quote already on the issue is rejected as "already on the trail".
+5. Rovo → "Why do we retry failed card payments at most four times?" → answer cites the approved decision, its quote and page version (proposed, superseded and dismissed decisions are not used, and nothing from a page you cannot open is shown).
 6. Project sidebar → **Decision Trail** project page → every decision in the project, filterable by status.
 
-Limits: the panel compares quotes when it opens and an hourly scheduled check runs in the background; very large sites are searched up to 2,000 decisions.
+Limits: the panel compares quotes when it opens (with the viewer's permissions) and an hourly scheduled check runs in the background (with the app's permissions); a page that cannot be read is left unchanged and reported as not checked, never assumed deleted; only the latest 30 history entries of a decision are kept; very large sites are searched up to 2,000 decisions.
 
 ## Development
 

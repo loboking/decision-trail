@@ -98,7 +98,7 @@ export async function actProposeDecisions(payload, context) {
 
 export async function actSearchDecisions(payload) {
   const query = String(pick(payload, 'query') || '');
-  const hits = svc.searchDecisions(await allDecisions(), query, 40);
+  const hits = svc.searchDecisions(await allDecisions(), query, 200);
   const out = [];
   for (const d of hits) {
     if (out.length >= 6) break;

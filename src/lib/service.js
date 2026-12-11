@@ -16,6 +16,7 @@ export async function listSources(issueKey) {
 }
 
 export async function addSource(issueKey, url, accountId) {
+  if (!(await canSeeIssue(issueKey))) return { ok: false, error: 'You cannot open this issue.' };
   const pageId = /^\d+$/.test(String(url).trim()) ? String(url).trim() : pageIdFromUrl(url);
   if (!pageId) return { ok: false, error: 'That does not look like a Confluence page link. Paste the full page URL (it contains /pages/<number>/).' };
   const page = await fetchPage(pageId);
@@ -27,6 +28,8 @@ export async function addSource(issueKey, url, accountId) {
 }
 
 export async function removeSource(issueKey, pageId) {
+  if (!(await canSeeIssue(issueKey))) return { ok: false, error: 'You cannot open this issue.' };
+  if (!(await canReadPage(pageId))) return { ok: false, error: 'You need access to that page to remove it.' };
   const issue = await getIssue(issueKey);
   issue.sources = issue.sources.filter(s => s.pageId !== pageId);
   await saveIssue(issueKey, issue);
@@ -56,7 +59,9 @@ const TRANSITIONS = {
 
 /** Build the panel state; anything taken from a page the viewer cannot open is withheld. */
 export async function issueState(issueKey) {
+  if (!(await canSeeIssue(issueKey))) return { issueKey, sources: [], decisions: [], counts: {}, error: 'You cannot open this issue.' };
   const issue = await getIssue(issueKey);
+  await scrubLegacy(issue, issueKey);
   const allSources = await listSources(issueKey);
   // Cheap check on open: only pages whose version moved since the last verification are compared again.
   try { await verifyDecisions(await getDecisions(issue.decisions)); } catch (e) { /* never block the panel */ }
@@ -95,6 +100,7 @@ function baseDecision(issueKey, projectKey, fields, origin, accountId, page) {
 
 /** Rule-based scan of every source page. Adds new candidates as "proposed". */
 export async function scan(issueKey, projectKey, accountId) {
+  if (!(await canSeeIssue(issueKey))) return { ok: false, error: 'You cannot open this issue.' };
   const sources = await listSources(issueKey);
   if (!sources.length) return { ok: false, error: 'Attach at least one Confluence page first.' };
   const issue = await getIssue(issueKey);
@@ -103,7 +109,7 @@ export async function scan(issueKey, projectKey, accountId) {
   let added = 0; const unreadable = [];
   for (const s of sources) {
     const page = await fetchPage(s.pageId);
-    if (!page.ok) { unreadable.push(`${s.title || s.pageId} (${page.status})`); continue; }
+    if (!page.ok) { unreadable.push(`an attached page you cannot open (HTTP ${page.status})`); continue; }
     for (const c of extractCandidates(page.text)) {
       const h = hash(c.quote); if (seen.has(h)) continue; seen.add(h);
       const d = baseDecision(issueKey, projectKey, c, 'scanner', accountId, page);
@@ -143,6 +149,7 @@ export async function proposeFromAgent(issueKey, proposals, accountId) {
 }
 
 export async function addManual(issueKey, projectKey, fields, accountId) {
+  if (!(await canSeeIssue(issueKey))) return { ok: false, error: 'You cannot open this issue.' };
   let page = null;
   if (fields.sourceUrl) {
     const pid = /^\d+$/.test(fields.sourceUrl) ? fields.sourceUrl : pageIdFromUrl(fields.sourceUrl);
@@ -187,20 +194,23 @@ export async function act(issueKey, id, action, accountId, note) {
   if (!TRANSITIONS[action]) return { ok: false, error: 'Unknown action' };
   if (!TRANSITIONS[action].includes(d.status)) return { ok: false, error: `Cannot ${action} a decision that is ${d.status}.` };
   if (!(await mayAct(issueKey, d))) return { ok: false, error: 'You need access to this issue and its source page to change this decision.' };
+  if ((action === 'approve' || action === 'reconfirm') && d.source && d.source.pageId && d.quote) {
+    // The quoted sentence must be in the current page before anything becomes active.
+    const page = await fetchPage(d.source.pageId);
+    if (!page.ok) return { ok: false, error: 'Could not read the source page right now. Try again.' };
+    if (!containsQuote(page.text, d.quote)) return { ok: false, error: 'The quoted sentence is not in the current page. Use Edit to quote the new sentence, or ' + (d.approvedAt ? 'mark the decision superseded.' : 'dismiss it.') };
+    d.lastVerifiedVersion = page.version; d.source.version = page.version; d.source.title = page.title; d.lastVerifiedAt = now();
+  }
   if (action === 'approve') { d.status = 'active'; d.approvedBy = accountId; d.approvedAt = now(); d.reviewReason = null; }
   else if (action === 'dismiss') d.status = 'dismissed';
   else if (action === 'supersede') d.status = 'superseded';
   else if (action === 'reopen') d.status = 'proposed';
   else if (action === 'reconfirm') {
-    // keep the decision: the team looked at the changed source and still agrees
-    // Only when the quoted sentence is in the current page again; otherwise the user must pick a new quote (Edit) or supersede.
-    if (d.source && d.source.pageId && d.quote) {
-      const page = await fetchPage(d.source.pageId);
-      if (!page.ok) return { ok: false, error: 'Could not read the source page right now. Try again.' };
-      if (!containsQuote(page.text, d.quote)) return { ok: false, error: 'The quoted sentence is not in the current page. Use Edit to quote the new sentence, or mark the decision superseded.' };
-      d.lastVerifiedVersion = page.version; d.source.version = page.version; d.lastVerifiedAt = now();
-    }
-    d.status = 'active'; d.reviewReason = null; d.approvedBy = accountId; d.approvedAt = now();
+    // The team looked at the changed source and still agrees (quote checked above).
+    // A proposal that was never approved goes back to "proposed": a person must still approve it.
+    if (d.approvedAt) { d.status = 'active'; d.approvedBy = accountId; d.approvedAt = now(); }
+    else d.status = 'proposed';
+    d.reviewReason = null;
   }
   d.updatedAt = now(); addHistory(d, action, accountId, note);
   await saveDecision(d);
@@ -210,23 +220,23 @@ export async function act(issueKey, id, action, accountId, note) {
 /**
  * Re-check decisions against their source pages.
  * - quote gone from the page            -> needs-review
- * - page no longer readable / deleted   -> needs-review (source unavailable)
+ * - page cannot be read                -> unchanged, counted as unverified
  * - quote still there                   -> stays, verified at the new version
  * Idempotent: a version we already verified is skipped.
  */
 export async function verifyDecisions(decisions, { asApp = false, force = false, stats = null } = {}) {
   const pages = {}; const changed = []; const st = stats || {};
-  st.checked = st.checked || 0; st.unverified = st.unverified || 0;
+  st.checked = st.checked || 0; st.unverified = st.unverified || 0; st.skipped = st.skipped || 0;
   for (const d of decisions) {
-    if (!d.source || !d.source.pageId || !d.quote) continue;
+    if (!['active', 'proposed', 'needs-review'].includes(d.status)) continue;
+    if (!d.source || !d.source.pageId || !d.quote) { st.skipped++; continue; }
     if (!['active', 'proposed', 'needs-review'].includes(d.status)) continue;
     const pid = d.source.pageId;
     if (!pages[pid]) pages[pid] = await fetchPage(pid, asApp);
     const page = pages[pid];
     if (!page.ok) {
-      // Only the app's own read can tell "deleted" from "this viewer has no access"; a user's 403/404 changes nothing.
-      if (asApp && (page.status === 404 || page.status === 410)) { flag(d, 'The source page was deleted or moved.'); changed.push(d); await saveDecision(d); }
-      else st.unverified++;
+      // A failed read (deleted, restricted or a temporary error) cannot be told apart reliably: nothing is changed.
+      st.unverified++;
       continue;
     }
     st.checked++;
@@ -252,17 +262,33 @@ function flag(d, reason) {
 }
 
 export async function recheckIssue(issueKey) {
+  if (!(await canSeeIssue(issueKey))) return { ok: false, error: 'You cannot open this issue.' };
   const issue = await getIssue(issueKey);
   const decisions = await getDecisions(issue.decisions);
   const stats = {};
   const changed = await verifyDecisions(decisions, { force: true, stats });
   const review = (await getDecisions(issue.decisions)).filter(d => d.status === 'needs-review').length;
-  return { ok: true, checked: stats.checked || 0, flagged: changed.length, unverified: stats.unverified || 0, needsReview: review };
+  return { ok: true, checked: stats.checked || 0, flagged: changed.length, unverified: stats.unverified || 0, skipped: stats.skipped || 0, needsReview: review };
+}
+
+/** Early test versions stored Atlassian account IDs; remove them wherever they are still found. */
+function scrubDecision(d) {
+  let dirty = false;
+  for (const k of ['createdBy', 'approvedBy']) if (d[k]) { d[k] = null; dirty = true; }
+  for (const h of d.history || []) if (h.by) { h.by = null; dirty = true; }
+  return dirty;
+}
+async function scrubLegacy(issue, issueKey) {
+  let dirty = false;
+  for (const s of issue.sources || []) if (s.addedBy) { s.addedBy = null; dirty = true; }
+  if (dirty) await saveIssue(issueKey, issue);
+  for (const d of await getDecisions(issue.decisions)) if (scrubDecision(d)) await saveDecision(d);
 }
 
 /** Scheduled entry: check every decision whose source page has a new version. */
 export async function recheckAll() {
   const decisions = await allDecisions();
+  for (const d of decisions) if (scrubDecision(d)) await saveDecision(d);
   const changed = await verifyDecisions(decisions, { asApp: true });
   return { checked: decisions.length, flagged: changed.length };
 }

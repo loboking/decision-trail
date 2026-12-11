@@ -114,7 +114,7 @@ function App() {
           <Inline key={s.pageId} space="space.100" alignBlock="center" shouldWrap>
             {s.hidden ? <Text><Em>A page you cannot open</Em></Text> : <Link href={s.url} openNewTab>{s.title || `Page ${s.pageId}`}</Link>}
             <Tag text={s.via === 'jira-link' ? 'linked in Jira' : 'attached'} />
-            {s.via !== 'jira-link' && <Button appearance="subtle" spacing="compact" isDisabled={busy} onClick={() => run(() => invoke('removeSource', { pageId: s.pageId }))}>Remove</Button>}
+            {s.via !== 'jira-link' && !s.hidden && <Button appearance="subtle" spacing="compact" isDisabled={busy} onClick={() => run(() => invoke('removeSource', { pageId: s.pageId }))}>Remove</Button>}
           </Inline>
         ))}
         <Inline space="space.100" alignBlock="center">
@@ -128,7 +128,7 @@ function App() {
           <LoadingButton appearance="primary" isLoading={busy} isDisabled={!sources.length} onClick={() => run(() => invoke('scan'), r => r.added ? `Found ${r.added} new candidate(s). Approve the ones that are real decisions.` : (r.unreadable && r.unreadable.length ? `Could not read: ${r.unreadable.join(', ')}. Check that you can open the page in Confluence.` : 'No new decision sentences found. Try asking the Decision Keeper agent in Rovo, or add one by hand.'))}>Find decisions</LoadingButton>
         </Tooltip>
         <Tooltip content="Compares every quoted sentence with the current version of its page.">
-          <Button isDisabled={busy || !decisions.length} onClick={() => run(() => invoke('recheck'), r => [r.flagged ? `${r.flagged} decision(s) newly flagged for review.` : '', `${r.checked} checked against the current page.`, r.unverified ? `${r.unverified} could not be checked (no access or a temporary error); nothing was changed for them.` : '', r.needsReview ? `${r.needsReview} need review in total.` : ''].filter(Boolean).join(' '))}>Re-check sources</Button>
+          <Button isDisabled={busy || !decisions.length} onClick={() => run(() => invoke('recheck'), r => [r.flagged ? `${r.flagged} decision(s) newly flagged for review.` : '', `${r.checked} checked against the current page.`, r.unverified ? `${r.unverified} could not be checked (no access, deleted, or a temporary error); nothing was changed for them.` : '', r.skipped ? `${r.skipped} have no quoted source and were skipped.` : '', r.needsReview ? `${r.needsReview} need review in total.` : ''].filter(Boolean).join(' '))}>Re-check sources</Button>
         </Tooltip>
         <Button appearance="subtle" isDisabled={busy} onClick={() => { setForm({}); setAdding(true); }}>Add a decision</Button>
       </Inline>
@@ -155,7 +155,6 @@ function App() {
                 <Textfield id="v" value={editing.revisitWhen} onChange={e => setEditing({ ...editing, revisitWhen: e.target.value })} />
                 {editing.source && <Label labelFor="eq">Quote (copy one sentence from the current page exactly)</Label>}
                 {editing.source && <TextArea id="eq" value={editing.quote || ''} onChange={e => setEditing({ ...editing, quote: e.target.value })} />}
-                <Text><Em>The quoted source sentence cannot be edited: it is the evidence we re-check.</Em></Text>
               </Stack>
             </ModalBody>
             <ModalFooter>
