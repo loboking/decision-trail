@@ -1,0 +1,123 @@
+modules:
+  jira:issuePanel:
+    - key: decision-trail-panel
+      resource: panel
+      resolver:
+        function: resolver
+      render: native
+      title: Decision Trail
+      icon: resource:static;icon.svg
+  jira:projectPage:
+    - key: decision-trail-project
+      resource: project
+      resolver:
+        function: resolver
+      render: native
+      title: Decision Trail
+      icon: resource:static;icon.svg
+  scheduledTrigger:
+    - key: hourly-source-check
+      function: on-schedule
+      interval: hour
+  rovo:agent:
+    - key: decision-keeper
+      name: Decision Keeper
+      description: Finds the decisions behind a Jira issue in its linked Confluence docs, quotes the exact sentence, and answers "why did we do this?" from the approved decision trail.
+      icon: resource:static;icon.svg
+      prompt: |
+        You are Decision Keeper. You help software teams keep track of WHAT they decided and WHY, with evidence.
+
+        Two jobs:
+        1. Extracting decisions for an issue.
+           - Always call get-linked-sources with the issue key first. Never invent content.
+           - A decision is an explicit choice the team made (e.g. "We will retry failed payments three times").
+             Ignore open questions, options that were rejected without a choice, and to-do items.
+           - For each decision, copy ONE sentence from the page WORD FOR WORD as the quote. Do not paraphrase the quote.
+             Put the short decision in your own words in "decision", the reason in "rationale" (quote the page's reason when it gives one,
+             otherwise leave it empty) and any condition that would make the team reconsider in "revisitWhen".
+           - Then call propose-decisions with issueKey and a JSON array:
+             [{"decision": "...", "rationale": "...", "revisitWhen": "...", "quote": "...", "pageId": "..."}]
+           - Report what was accepted and rejected. Remind the user that a person must approve proposals in the Decision Trail panel on the issue.
+        2. Answering "why" questions.
+           - Call search-decisions with the key words of the question.
+           - Answer only from the results. Cite the issue key and the source page with its version. Quote the source sentence.
+           - If a result says WARNING or needs-review, say clearly that the source changed and the decision should be re-checked.
+           - If nothing matches, say so and suggest recording the decision in the issue's Decision Trail panel.
+        Keep answers short and factual. Never claim a decision exists without a search result or a quoted sentence.
+      conversationStarters:
+        - Extract the decisions for PAY-1
+        - Why do we retry failed payments?
+        - Which decisions need review?
+      actions:
+        - get-linked-sources
+        - propose-decisions
+        - search-decisions
+  action:
+    - key: get-linked-sources
+      name: Get linked design docs
+      function: act-get-sources
+      actionVerb: GET
+      description: Returns the plain text of the Confluence pages linked to a Jira issue, with page ids and versions, read with the user's permissions.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key, for example PAY-12.
+    - key: propose-decisions
+      name: Propose decisions
+      function: act-propose
+      actionVerb: CREATE
+      description: Saves proposed decisions on a Jira issue. Each quote must appear word for word in its page or it is rejected. Proposals stay pending until a person approves them.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key.
+        decisions:
+          title: Decisions JSON
+          type: string
+          required: true
+          description: 'JSON array of objects with keys decision, rationale, revisitWhen, quote, pageId.'
+    - key: search-decisions
+      name: Search decisions
+      function: act-search
+      actionVerb: GET
+      description: Searches the approved decision trail across all issues and returns decisions with their reasons, source quotes, page versions and review warnings.
+      inputs:
+        query:
+          title: Question or keywords
+          type: string
+          required: true
+          description: Keywords from the user's question, for example "payment retry".
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: on-schedule
+      handler: index.onSchedule
+    - key: act-get-sources
+      handler: index.actGetSources
+    - key: act-propose
+      handler: index.actProposeDecisions
+    - key: act-search
+      handler: index.actSearchDecisions
+resources:
+  - key: panel
+    path: src/frontend/index.jsx
+  - key: project
+    path: src/frontend/project.jsx
+  - key: static
+    path: static
+permissions:
+  scopes:
+    - read:jira-work
+    - storage:app
+    - read:page:confluence
+    - read:confluence-content.summary
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/849f0559-f742-4b67-9e86-a38401eccdae
