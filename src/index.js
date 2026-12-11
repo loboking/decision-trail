@@ -9,7 +9,7 @@ const resolver = new Resolver();
 // The issue key always comes from the trusted Forge context, never from the browser.
 const issueOf = (req) => {
   const ext = req.context.extension || {};
-  return { issueKey: ext.issue && ext.issue.key, projectKey: ext.project && ext.project.key, accountId: req.context.accountId };
+  return { issueKey: ext.issue && ext.issue.key, projectKey: ext.project && ext.project.key, accountId: null // by design: no personal data (account IDs) is stored };
 };
 
 resolver.define('state', async (req) => {
@@ -88,7 +88,7 @@ export async function actProposeDecisions(payload, context) {
   let list = pick(payload, 'decisions');
   try { if (typeof list === 'string') list = JSON.parse(list); } catch (e) { return 'The decisions input must be a JSON array of {decision, rationale, revisitWhen, quote, pageId}.'; }
   if (!Array.isArray(list) || !list.length) return 'No decisions given.';
-  const accountId = (context && context.principal && context.principal.accountId) || (payload.context && payload.context.accountId) || null;
+  const accountId = null; // by design: no personal data is stored
   const r = await svc.proposeFromAgent(issueKey, list, accountId);
   const lines = [`Added ${r.accepted.length} proposed decision(s) to ${issueKey}. A person must approve them in the Decision Trail panel on the issue.`];
   for (const a of r.accepted) lines.push(`+ ${a.decision}`);
