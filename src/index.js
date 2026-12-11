@@ -56,7 +56,7 @@ resolver.define('projectState', async (req) => {
     if (!issueOk[d.issueKey]) continue;
     const pid = d.source && d.source.pageId;
     if (pid && pageOk[pid] === undefined) pageOk[pid] = await canReadPage(pid);
-    rows.push({ ...d, issueSummary: issueOk[d.issueKey].summary, ...(pid && !pageOk[pid] ? { quote: '', rationale: '', hidden: true } : {}) });
+    rows.push(pid && !pageOk[pid] ? { ...svc.redact(d), issueSummary: issueOk[d.issueKey].summary } : { ...d, issueSummary: issueOk[d.issueKey].summary });
   }
   rows.sort((a, b) => (a.status === 'needs-review' ? -1 : 0) - (b.status === 'needs-review' ? -1 : 0) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
   return { projectKey, rows };
@@ -98,13 +98,14 @@ export async function actProposeDecisions(payload, context) {
 
 export async function actSearchDecisions(payload) {
   const query = String(pick(payload, 'query') || '');
-  const hits = svc.searchDecisions(await allDecisions(), query, 12);
+  const hits = svc.searchDecisions(await allDecisions(), query, 40);
   const out = [];
   for (const d of hits) {
     if (out.length >= 6) break;
     if (!(await canSeeIssue(d.issueKey))) continue;
     const pid = d.source && d.source.pageId;
     const readable = pid ? await canReadPage(pid) : true;
+    if (!readable) continue; // nothing from a page this user cannot open
     out.push([
       `DECISION (${d.status}) on ${d.issueKey}: ${d.title}`,
       readable && d.rationale ? `WHY: ${d.rationale}` : '',

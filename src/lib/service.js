@@ -1,6 +1,6 @@
 // Business logic shared by the UI resolvers, the Rovo actions and the page-updated trigger.
 import { getIssue, saveIssue, getDecision, getDecisions, saveDecision, createDecision, decisionsForPage, allDecisions, newId, addHistory, linkPage } from './store';
-import { fetchPage, canReadPage, remoteLinkedPages } from './confluence';
+import { fetchPage, canReadPage, canSeeIssue, remoteLinkedPages } from './confluence';
 import { extractCandidates, containsQuote, pageIdFromUrl, hash, norm } from './text';
 
 const now = () => new Date().toISOString();
@@ -33,10 +33,31 @@ export async function removeSource(issueKey, pageId) {
   return { ok: true };
 }
 
-/** Build the panel state; quotes from pages the viewer cannot open are withheld. */
+/** What a viewer who cannot open the source page may see: that a decision exists, nothing from the page. */
+export function redact(d) {
+  return { id: d.id, issueKey: d.issueKey, status: d.status, hidden: true, updatedAt: d.updatedAt, title: '', rationale: '', revisitWhen: '', quote: '', source: null, history: [], reviewReason: '' };
+}
+
+/** Can the current user act on this decision? Needs the issue and, if any, the source page. */
+async function mayAct(issueKey, d) {
+  if (!(await canSeeIssue(issueKey))) return false;
+  if (d.source && d.source.pageId && !(await canReadPage(d.source.pageId))) return false;
+  return true;
+}
+
+// Allowed status changes. Anything else is refused on the server.
+const TRANSITIONS = {
+  approve: ['proposed'],
+  dismiss: ['proposed', 'active', 'needs-review'],
+  supersede: ['active', 'needs-review'],
+  reopen: ['superseded', 'dismissed'],
+  reconfirm: ['needs-review']
+};
+
+/** Build the panel state; anything taken from a page the viewer cannot open is withheld. */
 export async function issueState(issueKey) {
   const issue = await getIssue(issueKey);
-  const sources = await listSources(issueKey);
+  const allSources = await listSources(issueKey);
   // Cheap check on open: only pages whose version moved since the last verification are compared again.
   try { await verifyDecisions(await getDecisions(issue.decisions)); } catch (e) { /* never block the panel */ }
   const decisions = (await getDecisions(issue.decisions)).filter(d => d.status !== 'dismissed');
@@ -45,10 +66,11 @@ export async function issueState(issueKey) {
     const pid = d.source && d.source.pageId;
     if (pid && readable[pid] === undefined) readable[pid] = await canReadPage(pid);
   }
+  for (const s of allSources) if (readable[s.pageId] === undefined) readable[s.pageId] = await canReadPage(s.pageId);
+  const sources = allSources.map(s => readable[s.pageId] ? s : { pageId: s.pageId, title: '', url: '', via: s.via, hidden: true });
   const visible = decisions.map(d => {
     const pid = d.source && d.source.pageId;
-    if (pid && !readable[pid]) return { ...d, quote: '', rationale: '', revisitWhen: '', hidden: true };
-    return d;
+    return pid && !readable[pid] ? redact(d) : d;
   });
   const order = { 'needs-review': 0, proposed: 1, active: 2, superseded: 3 };
   visible.sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
@@ -142,6 +164,16 @@ export async function addManual(issueKey, projectKey, fields, accountId) {
 export async function edit(issueKey, id, patch, accountId) {
   const d = await getDecision(id);
   if (!d || d.issueKey !== issueKey) return { ok: false, error: 'Decision not found on this issue.' };
+  if (!(await mayAct(issueKey, d))) return { ok: false, error: 'You need access to this issue and its source page to change this decision.' };
+  if (typeof patch.quote === 'string' && patch.quote.trim() && patch.quote.trim() !== d.quote) {
+    if (!d.source || !d.source.pageId) return { ok: false, error: 'This decision has no source page to quote.' };
+    const page = await fetchPage(d.source.pageId);
+    if (!page.ok) return { ok: false, error: 'Could not read the source page right now. Try again.' };
+    if (!containsQuote(page.text, patch.quote)) return { ok: false, error: 'That quote does not appear word for word in the current page. Copy one sentence exactly.' };
+    d.quote = patch.quote.trim().slice(0, 600); d.quoteHash = hash(d.quote);
+    d.lastVerifiedVersion = page.version; d.source.version = page.version; d.source.title = page.title; d.lastVerifiedAt = now();
+    addHistory(d, 'quote-updated', accountId, `New quote verified in "${page.title}" v${page.version}`);
+  }
   for (const k of ['title', 'rationale', 'revisitWhen']) if (typeof patch[k] === 'string') d[k] = patch[k].slice(0, 600);
   d.updatedAt = now(); addHistory(d, 'edited', accountId);
   await saveDecision(d);
@@ -152,18 +184,24 @@ export async function edit(issueKey, id, patch, accountId) {
 export async function act(issueKey, id, action, accountId, note) {
   const d = await getDecision(id);
   if (!d || d.issueKey !== issueKey) return { ok: false, error: 'Decision not found on this issue.' };
+  if (!TRANSITIONS[action]) return { ok: false, error: 'Unknown action' };
+  if (!TRANSITIONS[action].includes(d.status)) return { ok: false, error: `Cannot ${action} a decision that is ${d.status}.` };
+  if (!(await mayAct(issueKey, d))) return { ok: false, error: 'You need access to this issue and its source page to change this decision.' };
   if (action === 'approve') { d.status = 'active'; d.approvedBy = accountId; d.approvedAt = now(); d.reviewReason = null; }
   else if (action === 'dismiss') d.status = 'dismissed';
   else if (action === 'supersede') d.status = 'superseded';
   else if (action === 'reopen') d.status = 'proposed';
   else if (action === 'reconfirm') {
     // keep the decision: the team looked at the changed source and still agrees
-    if (d.source && d.source.pageId) {
+    // Only when the quoted sentence is in the current page again; otherwise the user must pick a new quote (Edit) or supersede.
+    if (d.source && d.source.pageId && d.quote) {
       const page = await fetchPage(d.source.pageId);
-      if (page.ok) { d.lastVerifiedVersion = page.version; d.source.version = page.version; d.lastVerifiedAt = now(); if (d.quote && !containsQuote(page.text, d.quote)) d.quoteStale = true; }
+      if (!page.ok) return { ok: false, error: 'Could not read the source page right now. Try again.' };
+      if (!containsQuote(page.text, d.quote)) return { ok: false, error: 'The quoted sentence is not in the current page. Use Edit to quote the new sentence, or mark the decision superseded.' };
+      d.lastVerifiedVersion = page.version; d.source.version = page.version; d.lastVerifiedAt = now();
     }
     d.status = 'active'; d.reviewReason = null; d.approvedBy = accountId; d.approvedAt = now();
-  } else return { ok: false, error: 'Unknown action' };
+  }
   d.updatedAt = now(); addHistory(d, action, accountId, note);
   await saveDecision(d);
   return { ok: true };
@@ -176,8 +214,9 @@ export async function act(issueKey, id, action, accountId, note) {
  * - quote still there                   -> stays, verified at the new version
  * Idempotent: a version we already verified is skipped.
  */
-export async function verifyDecisions(decisions, { asApp = false, force = false } = {}) {
-  const pages = {}; const changed = [];
+export async function verifyDecisions(decisions, { asApp = false, force = false, stats = null } = {}) {
+  const pages = {}; const changed = []; const st = stats || {};
+  st.checked = st.checked || 0; st.unverified = st.unverified || 0;
   for (const d of decisions) {
     if (!d.source || !d.source.pageId || !d.quote) continue;
     if (!['active', 'proposed', 'needs-review'].includes(d.status)) continue;
@@ -185,9 +224,12 @@ export async function verifyDecisions(decisions, { asApp = false, force = false 
     if (!pages[pid]) pages[pid] = await fetchPage(pid, asApp);
     const page = pages[pid];
     if (!page.ok) {
-      if (page.status === 404 || page.status === 410) { flag(d, 'The source page was deleted or moved.'); changed.push(d); await saveDecision(d); }
-      continue; // network/permission hiccup: do not guess
+      // Only the app's own read can tell "deleted" from "this viewer has no access"; a user's 403/404 changes nothing.
+      if (asApp && (page.status === 404 || page.status === 410)) { flag(d, 'The source page was deleted or moved.'); changed.push(d); await saveDecision(d); }
+      else st.unverified++;
+      continue;
     }
+    st.checked++;
     if (!force && d.lastVerifiedVersion === page.version && d.status !== 'needs-review') continue;
     if (containsQuote(page.text, d.quote)) {
       d.lastVerifiedVersion = page.version; d.lastVerifiedAt = now(); d.source.title = page.title;
@@ -212,8 +254,10 @@ function flag(d, reason) {
 export async function recheckIssue(issueKey) {
   const issue = await getIssue(issueKey);
   const decisions = await getDecisions(issue.decisions);
-  const changed = await verifyDecisions(decisions, { force: true });
-  return { ok: true, checked: decisions.length, flagged: changed.length };
+  const stats = {};
+  const changed = await verifyDecisions(decisions, { force: true, stats });
+  const review = (await getDecisions(issue.decisions)).filter(d => d.status === 'needs-review').length;
+  return { ok: true, checked: stats.checked || 0, flagged: changed.length, unverified: stats.unverified || 0, needsReview: review };
 }
 
 /** Scheduled entry: check every decision whose source page has a new version. */
@@ -228,7 +272,7 @@ export function searchDecisions(all, query, limit = 8) {
   const terms = norm(query).split(/[^a-z0-9]+/).filter(t => t.length > 2 && !STOP.has(t));
   const scored = [];
   for (const d of all) {
-    if (d.status === 'dismissed') continue;
+    if (!d.approvedAt || !['active', 'needs-review'].includes(d.status)) continue; // approved decisions only
     const hay = norm([d.title, d.rationale, d.revisitWhen, d.quote, d.source && d.source.title, d.issueKey].join(' '));
     let s = 0; for (const t of terms) if (hay.includes(t)) s += 1;
     if (s > 0 || !terms.length) scored.push({ d, s: s + (d.status === 'active' ? 0.5 : 0) });

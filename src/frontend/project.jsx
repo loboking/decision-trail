@@ -18,9 +18,9 @@ function App() {
     key: r.id,
     cells: [
       { key: 's', content: <Lozenge appearance={(STATUS[r.status] || [])[1]}>{(STATUS[r.status] || [r.status])[0]}</Lozenge> },
-      { key: 'd', content: <Stack space="space.050"><Text>{r.title}</Text>{r.status === 'needs-review' && <Text><Em>{r.reviewReason}</Em></Text>}</Stack> },
+      { key: 'd', content: <Stack space="space.050"><Text>{r.hidden ? 'A decision from a page you cannot open' : r.title}</Text>{r.status === 'needs-review' && <Text><Em>{r.reviewReason}</Em></Text>}</Stack> },
       { key: 'i', content: <Text>{r.issueKey} · {r.issueSummary}</Text> },
-      { key: 'src', content: r.source ? (r.hidden ? <Text><Em>no access</Em></Text> : <Link href={r.source.url} openNewTab>{r.source.title} v{r.lastVerifiedVersion || r.source.version}</Link>) : <Text>—</Text> }
+      { key: 'src', content: r.hidden ? <Text><Em>no access</Em></Text> : r.source ? (r.hidden ? <Text><Em>no access</Em></Text> : <Link href={r.source.url} openNewTab>{r.source.title} v{r.lastVerifiedVersion || r.source.version}</Link>) : <Text>—</Text> }
     ]
   }));
   return (

@@ -25,6 +25,11 @@ const ORIGIN = { rovo: 'Rovo', scanner: 'scanner', manual: 'manual' };
 function Decision({ d, onAct, onEdit, busy }) {
   const st = STATUS[d.status] || { label: d.status, appearance: 'default' };
   const src = d.source;
+  if (d.hidden) return (
+    <Box xcss={card}>
+      <Inline space="space.100" alignBlock="center"><Lozenge appearance={st.appearance}>{st.label}</Lozenge><Text><Em>A decision from a page you cannot open. Ask its owner for access.</Em></Text></Inline>
+    </Box>
+  );
   return (
     <Box xcss={d.status === 'needs-review' ? warnCard : card}>
       <Stack space="space.100">
@@ -32,7 +37,6 @@ function Decision({ d, onAct, onEdit, busy }) {
           <Lozenge appearance={st.appearance} isBold={d.status === 'needs-review'}>{st.label}</Lozenge>
           <Strong>{d.title}</Strong>
         </Inline>
-        {d.hidden && <Text><Em>Details hidden: you cannot open the source page.</Em></Text>}
         {d.rationale && <Text><Strong>Why: </Strong>{d.rationale}</Text>}
         {d.revisitWhen && <Text><Strong>Revisit if: </Strong>{d.revisitWhen}</Text>}
         {d.quote && (
@@ -46,7 +50,7 @@ function Decision({ d, onAct, onEdit, busy }) {
         {d.status === 'needs-review' && (
           <SectionMessage appearance="warning" title="The source changed">
             <Text>{d.reviewReason}</Text>
-            <Text>Open the page, then keep this decision or mark it superseded.</Text>
+            <Text>Open the page. If the sentence is back, choose Still valid. If the decision changed, use Edit to quote the new sentence, or mark it superseded.</Text>
           </SectionMessage>
         )}
         <ButtonGroup>
@@ -55,7 +59,7 @@ function Decision({ d, onAct, onEdit, busy }) {
           {d.status === 'needs-review' && <Button appearance="primary" isDisabled={busy} onClick={() => onAct(d.id, 'reconfirm')}>Still valid</Button>}
           {(d.status === 'needs-review' || d.status === 'active') && <Button isDisabled={busy} onClick={() => onAct(d.id, 'supersede')}>Superseded</Button>}
           {d.status === 'superseded' && <Button isDisabled={busy} onClick={() => onAct(d.id, 'reopen')}>Reopen</Button>}
-          {!d.hidden && <Button appearance="subtle" isDisabled={busy} onClick={() => onEdit(d)}>Edit</Button>}
+          {d.status !== 'dismissed' && <Button appearance="subtle" isDisabled={busy} onClick={() => onEdit(d)}>Edit</Button>}
         </ButtonGroup>
       </Stack>
     </Box>
@@ -108,7 +112,7 @@ function App() {
         {sources.length === 0 && <Text>No design docs yet. Paste a Confluence page link below, or use Jira's “Link Confluence page”.</Text>}
         {sources.map(s => (
           <Inline key={s.pageId} space="space.100" alignBlock="center" shouldWrap>
-            <Link href={s.url} openNewTab>{s.title || `Page ${s.pageId}`}</Link>
+            {s.hidden ? <Text><Em>A page you cannot open</Em></Text> : <Link href={s.url} openNewTab>{s.title || `Page ${s.pageId}`}</Link>}
             <Tag text={s.via === 'jira-link' ? 'linked in Jira' : 'attached'} />
             {s.via !== 'jira-link' && <Button appearance="subtle" spacing="compact" isDisabled={busy} onClick={() => run(() => invoke('removeSource', { pageId: s.pageId }))}>Remove</Button>}
           </Inline>
@@ -124,7 +128,7 @@ function App() {
           <LoadingButton appearance="primary" isLoading={busy} isDisabled={!sources.length} onClick={() => run(() => invoke('scan'), r => r.added ? `Found ${r.added} new candidate(s). Approve the ones that are real decisions.` : (r.unreadable && r.unreadable.length ? `Could not read: ${r.unreadable.join(', ')}. Check that you can open the page in Confluence.` : 'No new decision sentences found. Try asking the Decision Keeper agent in Rovo, or add one by hand.'))}>Find decisions</LoadingButton>
         </Tooltip>
         <Tooltip content="Compares every quoted sentence with the current version of its page.">
-          <Button isDisabled={busy || !decisions.length} onClick={() => run(() => invoke('recheck'), r => r.flagged ? `${r.flagged} decision(s) need review.` : `All ${r.checked} source quotes are still in place.`)}>Re-check sources</Button>
+          <Button isDisabled={busy || !decisions.length} onClick={() => run(() => invoke('recheck'), r => [r.flagged ? `${r.flagged} decision(s) newly flagged for review.` : '', `${r.checked} checked against the current page.`, r.unverified ? `${r.unverified} could not be checked (no access or a temporary error); nothing was changed for them.` : '', r.needsReview ? `${r.needsReview} need review in total.` : ''].filter(Boolean).join(' '))}>Re-check sources</Button>
         </Tooltip>
         <Button appearance="subtle" isDisabled={busy} onClick={() => { setForm({}); setAdding(true); }}>Add a decision</Button>
       </Inline>
@@ -132,7 +136,7 @@ function App() {
       {current.length === 0 && (
         <Text>No decisions recorded yet. Attach the design doc and press <Strong>Find decisions</Strong>, or ask <Strong>Decision Keeper</Strong> in Rovo: “Extract the decisions for this issue”.</Text>
       )}
-      {current.map(d => <Decision key={d.id} d={d} busy={busy} onAct={(id, action) => run(() => invoke('act', { id, action }))} onEdit={x => { setEditing({ id: x.id, title: x.title, rationale: x.rationale, revisitWhen: x.revisitWhen }); }} />)}
+      {current.map(d => <Decision key={d.id} d={d} busy={busy} onAct={(id, action) => run(() => invoke('act', { id, action }))} onEdit={x => { setEditing({ id: x.id, title: x.title, rationale: x.rationale, revisitWhen: x.revisitWhen, quote: x.quote, source: x.source }); }} />)}
 
       {old.length > 0 && <Button appearance="subtle" onClick={() => setShowOld(!showOld)}>{showOld ? 'Hide' : 'Show'} {old.length} superseded</Button>}
       {showOld && old.map(d => <Decision key={d.id} d={d} busy={busy} onAct={(id, action) => run(() => invoke('act', { id, action }))} onEdit={() => {}} />)}
@@ -149,12 +153,14 @@ function App() {
                 <TextArea id="r" value={editing.rationale} onChange={e => setEditing({ ...editing, rationale: e.target.value })} />
                 <Label labelFor="v">Revisit if</Label>
                 <Textfield id="v" value={editing.revisitWhen} onChange={e => setEditing({ ...editing, revisitWhen: e.target.value })} />
+                {editing.source && <Label labelFor="eq">Quote (copy one sentence from the current page exactly)</Label>}
+                {editing.source && <TextArea id="eq" value={editing.quote || ''} onChange={e => setEditing({ ...editing, quote: e.target.value })} />}
                 <Text><Em>The quoted source sentence cannot be edited: it is the evidence we re-check.</Em></Text>
               </Stack>
             </ModalBody>
             <ModalFooter>
               <Button appearance="subtle" onClick={() => setEditing(null)}>Cancel</Button>
-              <Button appearance="primary" onClick={() => { const e = editing; setEditing(null); run(() => invoke('edit', { id: e.id, patch: { title: e.title, rationale: e.rationale, revisitWhen: e.revisitWhen } }), 'Saved.'); }}>Save</Button>
+              <Button appearance="primary" onClick={() => { const e = editing; setEditing(null); run(() => invoke('edit', { id: e.id, patch: { title: e.title, rationale: e.rationale, revisitWhen: e.revisitWhen, quote: e.quote } }), 'Saved.'); }}>Save</Button>
             </ModalFooter>
           </Modal>
         )}

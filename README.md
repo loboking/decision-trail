@@ -16,18 +16,29 @@ Teams make decisions in Confluence design docs, ADRs and meeting notes, then bui
 
 ## Built with
 
-Forge (UI Kit, Custom resolvers, KVS storage, scheduled trigger), Rovo agent + actions, Jira and Confluence REST APIs. Runs on Atlassian: no external services, no data leaves the site.
+Forge (UI Kit, resolvers, KVS storage, scheduled trigger), a Rovo agent with three actions, and the Jira and Confluence REST APIs. The app calls only Atlassian APIs and declares no external network access. `forge deploy` reports it as eligible for Runs on Atlassian.
 
-## Install
+## Install (for judges)
 
-Installation link: see the Devpost submission (Jira + Confluence on the same site; Rovo must be enabled for the agent).
+You need a site with **Jira and Confluence** (any plan) where you are a site admin. Rovo must be enabled on the site to try the agent.
 
-## Try it
+1. Open the installation link from the Devpost submission and install the app on your site. Accept it for **both Jira and Confluence** (the app reads Confluence pages from Jira, so it needs both).
+2. In Confluence, create a page, for example *ADR-007: Retrying failed card payments*, with this text:
+   > We decided to retry failed card payments at most three times, with backoff of 1, 4 and 12 hours.
+   > We will not retry hard declines such as a stolen card, a closed account or an invalid number, because the card networks fine merchants for retrying them.
+   > Revisit this policy if the recovery rate after the third attempt drops below 5% or if a card network changes its retry rules.
+3. In Jira, open any issue. Either link the page with Jira's **Link Confluence page**, or open **Decision Trail** from the issue's app menu (the "View app actions" button under the issue title) and paste the page URL into the Sources field, then **Attach**.
 
-1. Open any Jira issue that links a Confluence page with a decision in it, then open **Decision Trail** from the issue's app menu.
-2. Press **Find decisions**, then **Approve** the real ones.
-3. Edit the quoted sentence in Confluence and reopen the issue: the decision shows **Needs review**.
-4. In Rovo, pick **Decision Keeper** and ask "Extract the decisions for <ISSUE-KEY>" or "Which decisions need review?".
+## Try it (expected results)
+
+1. **Find decisions** → two proposals appear, each with its exact quote, the page version and "via scanner". **Approve** both → they become *Active*.
+2. Edit the Confluence page: change "three times" to "four times" and publish. Reopen the Jira issue (or press **Re-check sources**) → the first decision is *Needs review* and says which version it was verified at.
+3. On that card choose **Edit**, paste the new sentence as the quote and save, then **Still valid** → *Active* again, verified at the new version. (Or choose **Superseded**.)
+4. Rovo chat → switch agent to **Decision Keeper** → "Extract the decisions for <ISSUE-KEY>" → confirm the proposed action → the proposals appear in the panel "via Rovo". A quote that is not word for word in the page is rejected.
+5. Rovo → "Why do we retry failed card payments only three times?" → answer cites the approved decision, its quote and page version (proposed or superseded decisions are not used).
+6. Project sidebar → **Decision Trail** project page → every decision in the project, filterable by status.
+
+Limits: the panel compares quotes when it opens and an hourly scheduled check runs in the background; very large sites are searched up to 2,000 decisions.
 
 ## Development
 

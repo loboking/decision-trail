@@ -69,7 +69,7 @@ export function extractCandidates(text, max = 8) {
     const m = s.match(/^(.{15,}?)[,;]?\s+(because|so that)\s+(.{10,})$/i);
     if (m) { decision = m[1].replace(/[,;]\s*$/, '') + '.'; rationale = m[3].charAt(0).toUpperCase() + m[3].slice(1); }
     else if (WHY_RE.test(s)) rationale = s;
-    if (!rationale) for (let j = i + 1; j <= i + 2 && j < ss.length; j++) if (WHY_RE.test(ss[j])) { rationale = ss[j]; break; }
+    if (!rationale) for (let j = i + 1; j <= i + 2 && j < ss.length; j++) { if (DECISION_RE.test(ss[j])) break; if (WHY_RE.test(ss[j])) { rationale = ss[j]; break; } }
     let revisit = '';
     for (let j = i; j <= i + 3 && j < ss.length; j++) if (REVISIT_RE.test(ss[j]) && ss[j] !== rationale) { revisit = ss[j]; break; }
     out.push({ decision, quote: s, rationale, revisitWhen: revisit });
