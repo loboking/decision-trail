@@ -9,7 +9,7 @@ const resolver = new Resolver();
 // The issue key always comes from the trusted Forge context, never from the browser.
 const issueOf = (req) => {
   const ext = req.context.extension || {};
-  return { issueKey: ext.issue && ext.issue.key, projectKey: ext.project && ext.project.key, accountId: null // by design: no personal data (account IDs) is stored };
+  return { issueKey: ext.issue && ext.issue.key, projectKey: ext.project && ext.project.key, accountId: null /* by design: no personal data (account IDs) is stored */ };
 };
 
 resolver.define('state', async (req) => {
